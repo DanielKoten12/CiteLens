@@ -70,7 +70,7 @@ Hard rules:
 | Backend | PHP 8.3+ (local CLI 8.5), Laravel 13, spatie/laravel-data 4 (DTOs), Laravel Sanctum, Pest 5, Pint |
 | Database | MySQL/Postgres (target); SQLite for local dev and tests |
 | Queue | Laravel queue (`QUEUE_CONNECTION=database` by default; `sync` in tests) |
-| Inference | Python 3.14, FastAPI (`fastapi[standard]`), uv-managed; GROBID + SBERT |
+| Inference | Python 3.14, FastAPI (`fastapi[standard]`), uv-managed; GROBID, PyMuPDF + SBERT |
 | Reports | `gotenberg/gotenberg-php` 2.x (HTML→PDF) over a Guzzle PSR-18 client; Blade template rendered to HTML in Laravel |
 | External | Crossref REST API; Garuda search page (HTML fallback, no public API); Semantic Scholar Graph API; OpenAlex Works API (both key-gated) |
 
@@ -431,8 +431,9 @@ Verified against the repository:
   candidate cap. **Missing:** the inference service implementation (FastAPI).
 - **Frontend** is a working Vue 3 + Vite SPA with mocked auth and prototype types; the API is not
   wired yet.
-- **Inference** implements `GET /health`, `POST /v1/extract` (GROBID) and `POST /v1/embeddings`
-  (SBERT) in `inference/src/inference/` with a hermetic pytest suite.
+- **Inference** implements `GET /health`, `POST /v1/extract` (GROBID with PyMuPDF layout-based
+  reference/citation supplementation) and `POST /v1/embeddings` (SBERT) in
+  `inference/src/inference/` with a hermetic pytest suite.
 
 Everything described as "the pipeline" or "scoring" above is the **target** design; the document
 lifecycle endpoints, the upload→job dispatch seam, the extraction/persistence half (Phase 03),

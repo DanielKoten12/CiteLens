@@ -1,10 +1,11 @@
 # Dafpus Cek — Internal Inference Service (FastAPI)
 
 Internal-only service that extracts bibliography references, in-text citations and PDF coordinates
-from a document through [GROBID](https://github.com/kermitt2/grobid), and turns text into SBERT
-sentence embeddings for semantic similarity. Laravel queue workers call it over the private network
-(`docs/API_SPEC.md` §9); it is **never** exposed publicly and never called by the frontend. It only
-produces vectors; cosine similarity and the verdict are computed in Laravel.
+through [GROBID](https://github.com/kermitt2/grobid), supplemented by PyMuPDF layout analysis for
+reference segmentation and citation recovery. It also turns text into SBERT sentence embeddings for
+semantic similarity. Laravel queue workers call it over the private network (`docs/API_SPEC.md` §9);
+it is **never** exposed publicly and never called by the frontend. It only produces vectors;
+cosine similarity and the verdict are computed in Laravel.
 
 ## Layout
 
@@ -21,6 +22,9 @@ inference/
 │   ├── schemas.py               # wire models (`API_SPEC.md` §9)
 │   ├── api/                     # health.py, extract.py, embeddings.py
 │   ├── grobid/                  # client.py (GrobidClient), tei.py (TEI -> JSON)
+│   ├── pdf_text.py              # PyMuPDF text/layout and glyph coordinates
+│   ├── bibliography.py          # layout segmentation and alignment with GROBID
+│   ├── citations.py             # layout-based citation fallback and GROBID merge
 │   └── sbert/                   # encoder.py (SbertEncoder: lazy model load + encode)
 └── tests/                       # pytest: hermetic MockTransport + opt-in integration
 ```
@@ -109,6 +113,9 @@ curl -X POST http://localhost:8000/v1/extract -F "file=@paper.pdf"
 - Offsets index the whitespace-normalized TEI text: references are located in the full `<text>`
   (body + bibliography), citations in the `<body>`. They are `null` when the extracted text does
   not match; the persistence layer reindexes occurrences deterministically.
+- PyMuPDF supplements GROBID: layout segments align bibliography entries to the PDF and recover
+  citation markers/locations missed or over-broad in GROBID. GROBID remains the source of parsed
+  reference metadata and linked citation indices when available.
 
 **Failure** responses use the standard envelope (`{ "error": { "code", "message", "details"? } }`):
 
