@@ -6,8 +6,12 @@ const route = useRoute();
 </script>
 
 <template>
-  <div class="min-h-full flex flex-col" :style="{ background: 'var(--background)', color: 'var(--foreground)' }">
-    <AppHeader v-if="!route.meta.hideHeader" />
+  <div
+    class="min-h-full flex flex-col"
+    :class="{ 'app-shell-locked': route.name === 'result' }"
+    :style="{ background: 'var(--background)', color: 'var(--foreground)' }"
+  >
+    <AppHeader v-if="!route.meta.hideHeader" class="shrink-0" />
     <RouterView />
   </div>
 </template>

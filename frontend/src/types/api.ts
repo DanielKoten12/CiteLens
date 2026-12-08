@@ -37,6 +37,9 @@ export type FindingStatus =
   | "invalid"
   | "not_found";
 
+/** Status yang boleh dipilih saat tinjauan manual (`PATCH /references/{id}/finding`). */
+export type ReviewableFindingStatus = Exclude<FindingStatus, "pending">;
+
 /** Status sitasi bersifat derived (dihitung backend, tidak disimpan). */
 export type CitationStatus =
   | "valid"
@@ -131,13 +134,25 @@ export interface Candidate {
 export interface Finding {
   id: string;
   status: FindingStatus;
-  confidence: number; // 0-1, tampilkan sebagai persen
-  reason: string;
+  confidence: number | null; // 0-1, tampilkan sebagai persen (null untuk temuan manual awal)
+  reason: string | null;
   selected_candidate_id: string | null;
   is_manual?: boolean;
   reviewed_by?: string | null;
   reviewed_at?: string | null;
   candidates?: Candidate[];
+}
+
+export interface ReferenceFindingReview {
+  id: string;
+  status: ReviewableFindingStatus;
+  confidence: number | null;
+  reason: string | null;
+  selected_candidate_id: string | null;
+  is_manual: boolean;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  updated_at: string | null;
 }
 
 export interface ApiReference {

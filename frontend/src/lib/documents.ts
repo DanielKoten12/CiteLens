@@ -8,6 +8,8 @@ import type {
   DocumentStatusData,
   Envelope,
   Paginated,
+  ReferenceFindingReview,
+  ReviewableFindingStatus,
 } from "@/types/api";
 
 /**
@@ -88,12 +90,12 @@ export const documentsApi = {
   reviewReference: (
     id: string,
     body: {
-      status: string;
+      status: ReviewableFindingStatus;
       selected_candidate_id?: string | null;
       reason?: string | null;
     },
   ) =>
-    api<Envelope<unknown>>(`/references/${id}/finding`, {
+    api<Envelope<ReferenceFindingReview>>(`/references/${id}/finding`, {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
@@ -122,13 +124,21 @@ export const documentsApi = {
 
 /**
  * URL laporan PDF yang siap diunduh untuk dokumen `completed`.
- * Pakai laporan yang sudah selesai; kalau belum ada, buat lalu tunggu prosesnya.
+ * Pakai laporan yang sudah selesai bila belum ada tinjauan manual setelahnya;
+ * kalau belum ada atau sudah usang setelah review, buat lalu tunggu prosesnya.
  */
-export async function reportUrl(documentId: string): Promise<string> {
+export async function reportUrl(
+  documentId: string,
+  options: { freshAfter?: string | null } = {},
+): Promise<string> {
   const existing = await documentsApi.reports(documentId);
-  const ready = existing.data.find(
-    (report) => report.status === "completed" && report.download_url,
-  );
+  const cutoff = options.freshAfter ? Date.parse(options.freshAfter) : Number.NaN;
+  const ready = existing.data.find((report) => {
+    if (report.status !== "completed" || !report.download_url) return false;
+    if (Number.isNaN(cutoff)) return true;
+    const generatedAt = report.generated_at ? Date.parse(report.generated_at) : Number.NaN;
+    return !Number.isNaN(generatedAt) && generatedAt >= cutoff;
+  });
   if (ready?.download_url) return ready.download_url;
 
   const created = await documentsApi.createReport(documentId);

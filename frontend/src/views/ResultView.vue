@@ -1,18 +1,31 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, nextTick, onMounted, reactive, shallowRef, useTemplateRef } from "vue";
+import type { ComponentPublicInstance } from "vue";
 import { useRouter } from "vue-router";
+import ReferenceCard from "@/components/result/ReferenceCard.vue";
 import PdfHighlightViewer from "@/components/viewer/PdfHighlightViewer.vue";
 import { useDocumentHighlights } from "@/composables/useDocumentHighlights";
 import { ApiError } from "@/lib/api";
 import { reportUrl } from "@/lib/documents";
-import { metadataSourceLabel } from "@/lib/metadataSources";
-import type { ApiCitation, ApiReference, Candidate, FindingStatus } from "@/types/api";
+import {
+  bucketForStatus,
+  STATUS_META,
+  type Bucket,
+  type ReferenceRow,
+} from "@/lib/referenceStatus";
+import type {
+  ApiCitation,
+  ApiReference,
+  FindingStatus,
+  ReviewableFindingStatus,
+} from "@/types/api";
 import type { HighlightItem } from "@/types/viewer";
 
 const props = defineProps<{ id?: string }>();
 const router = useRouter();
 
-const viewer = ref<InstanceType<typeof PdfHighlightViewer> | null>(null);
+const viewer = useTemplateRef<InstanceType<typeof PdfHighlightViewer>>("viewer");
+const referenceListEl = useTemplateRef<HTMLElement>("referenceListEl");
 const {
   document: documentData,
   references,
@@ -20,61 +33,12 @@ const {
   highlights,
   loading,
   error,
+  updatingReferenceIds,
   load,
+  reviewReference,
 } = useDocumentHighlights(props.id);
 
-/* ---------- Pemetaan status backend -> bucket tampilan ---------- */
-
-/**
- * Bucket hanya untuk tampilan. Verdict tetap milik backend
- * (`reference_findings.status`); frontend tidak memutuskan valid/invalid.
- */
-type Bucket = "valid" | "warning" | "halu" | "pending";
-
-const BUCKET: Record<FindingStatus, Bucket> = {
-  valid: "valid",
-  suspicious: "warning",
-  invalid: "halu",
-  not_found: "halu",
-  pending: "pending",
-};
-
-const statusMeta: Record<Bucket, { label: string; bg: string; fg: string }> = {
-  valid: { label: "Valid", bg: "#dcfce7", fg: "#15803d" },
-  warning: { label: "Perlu Dicek", bg: "#fef3c7", fg: "#b45309" },
-  halu: { label: "Tidak Valid", bg: "#fee2e2", fg: "#b91c1c" },
-  pending: { label: "Belum Dicek", bg: "#e2e8f0", fg: "#475569" },
-};
-
-/**
- * `citation.status` sudah mencakup `unresolved` di `docs/API_SPEC.md` §2.6, tetapi
- * `types/api.ts` belum memuatnya, jadi dipetakan sebagai Record<string, string>.
- */
-const citationStatusLabel: Record<string, string> = {
-  valid: "valid",
-  unreliable: "tidak reliabel",
-  pending: "menunggu",
-  hallucination: "tanpa padanan",
-  unresolved: "belum pasti",
-};
-
 /* ---------- Baris referensi ---------- */
-
-type ReferenceRow = {
-  id: string;
-  index: number;
-  bucket: Bucket;
-  findingStatus: FindingStatus;
-  title: string;
-  authors: string | null;
-  year: number | null;
-  doi: string | null;
-  reason: string;
-  confidence: number;
-  isManual: boolean;
-  candidate: Candidate | null;
-  citations: ApiCitation[];
-};
 
 /** Sitasi yang sudah dipasangkan ke referensi, dikelompokkan per id referensi. */
 const citationsByReference = computed(() => {
@@ -89,16 +53,6 @@ const citationsByReference = computed(() => {
   return grouped;
 });
 
-function pickedCandidate(reference: ApiReference): Candidate | null {
-  const finding = reference.finding;
-  if (!finding?.candidates?.length) return null;
-  return (
-    finding.candidates.find((candidate) => candidate.id === finding.selected_candidate_id) ??
-    finding.candidates[0] ??
-    null
-  );
-}
-
 function rowTitle(reference: ApiReference): string {
   if (reference.title) return reference.title;
   const raw = reference.raw_text.trim();
@@ -112,20 +66,36 @@ const rows = computed<ReferenceRow[]>(() =>
     return {
       id: reference.id,
       index: position + 1,
-      bucket: BUCKET[status],
+      bucket: bucketForStatus(status),
       findingStatus: status,
       title: rowTitle(reference),
       authors: reference.authors,
       year: reference.publication_year,
       doi: reference.doi,
-      reason: finding?.reason ?? "",
-      confidence: finding?.confidence ?? 0,
+      reason: finding?.reason ?? null,
+      confidence: finding?.confidence ?? null,
       isManual: finding?.is_manual === true,
-      candidate: pickedCandidate(reference),
+      selectedCandidateId: finding?.selected_candidate_id ?? null,
+      candidates: finding?.candidates ?? [],
       citations: citationsByReference.value.get(reference.id) ?? [],
     };
   }),
 );
+
+const latestReviewedAt = computed<string | null>(() => {
+  let latestMs = Number.NEGATIVE_INFINITY;
+  let latestIso: string | null = null;
+  for (const reference of references.value) {
+    const reviewedAt = reference.finding?.reviewed_at;
+    if (!reviewedAt) continue;
+    const timestamp = Date.parse(reviewedAt);
+    if (!Number.isNaN(timestamp) && timestamp > latestMs) {
+      latestMs = timestamp;
+      latestIso = reviewedAt;
+    }
+  }
+  return latestIso;
+});
 
 const counts = computed(() => {
   const totals = { total: rows.value.length, valid: 0, warning: 0, halu: 0, pending: 0 };
@@ -163,10 +133,11 @@ const filters: { key: "all" | Bucket; label: string }[] = [
   { key: "pending", label: "Belum Dicek" },
 ];
 
-const activeFilter = ref<"all" | Bucket>("all");
-const selectedRefId = ref<string | null>(null);
+const activeFilter = shallowRef<"all" | Bucket>("all");
+const selectedRefId = shallowRef<string | null>(null);
 const expandedIds = reactive(new Set<string>());
-const refItemEls = ref<Record<string, HTMLElement | null>>({});
+const reviewErrors = shallowRef<Record<string, string>>({});
+const refItemEls: Record<string, HTMLElement | null> = {};
 
 const filteredReferences = computed(() =>
   activeFilter.value === "all"
@@ -174,12 +145,12 @@ const filteredReferences = computed(() =>
     : rows.value.filter((row) => row.bucket === activeFilter.value),
 );
 
-function hexToRgba(hex: string, alpha: number) {
-  const parsed = hex.replace("#", "");
-  const r = parseInt(parsed.substring(0, 2), 16);
-  const g = parseInt(parsed.substring(2, 4), 16);
-  const b = parseInt(parsed.substring(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+function setRowRef(id: string, element: Element | ComponentPublicInstance | null) {
+  if (element && "$el" in element) {
+    refItemEls[id] = element.$el instanceof HTMLElement ? element.$el : null;
+    return;
+  }
+  refItemEls[id] = element instanceof HTMLElement ? element : null;
 }
 
 function toggleExpanded(id: string) {
@@ -187,9 +158,43 @@ function toggleExpanded(id: string) {
   else expandedIds.add(id);
 }
 
-function scrollToRow(id: string) {
-  requestAnimationFrame(() => {
-    refItemEls.value[id]?.scrollIntoView({ behavior: "smooth", block: "center" });
+async function scrollToRow(id: string, options: { onlyIfClipped?: boolean } = {}) {
+  await nextTick();
+  const cardEl = refItemEls[id];
+  if (!cardEl) return;
+
+  const listEl = referenceListEl.value;
+  if (listEl && listEl.scrollHeight > listEl.clientHeight + 1) {
+    const listRect = listEl.getBoundingClientRect();
+    const cardRect = cardEl.getBoundingClientRect();
+    const padding = 8;
+
+    if (options.onlyIfClipped) {
+      const topHidden = cardRect.top < listRect.top + padding;
+      const bottomHidden = cardRect.bottom > listRect.bottom - padding;
+      if (!topHidden && !bottomHidden) return;
+
+      let targetTop = listEl.scrollTop;
+      if (topHidden || cardRect.height >= listEl.clientHeight - padding * 2) {
+        targetTop += cardRect.top - listRect.top - padding;
+      } else {
+        targetTop += cardRect.bottom - listRect.bottom + padding;
+      }
+      const maxTop = Math.max(0, listEl.scrollHeight - listEl.clientHeight);
+      listEl.scrollTo({ top: Math.min(maxTop, Math.max(0, targetTop)), behavior: "smooth" });
+      return;
+    }
+
+    const centeredOffset = Math.max(padding, (listEl.clientHeight - cardRect.height) / 2);
+    const targetTop = listEl.scrollTop + (cardRect.top - listRect.top) - centeredOffset;
+    const maxTop = Math.max(0, listEl.scrollHeight - listEl.clientHeight);
+    listEl.scrollTo({ top: Math.min(maxTop, Math.max(0, targetTop)), behavior: "smooth" });
+    return;
+  }
+
+  cardEl.scrollIntoView({
+    behavior: "smooth",
+    block: options.onlyIfClipped ? "nearest" : "center",
   });
 }
 
@@ -197,7 +202,7 @@ function scrollToRow(id: string) {
 function selectReference(id: string) {
   selectedRefId.value = id;
   expandedIds.add(id);
-  scrollToRow(id);
+  void scrollToRow(id, { onlyIfClipped: true });
   viewer.value?.scrollToHighlight(id);
 }
 
@@ -206,7 +211,7 @@ function onViewerSelect(item: Pick<HighlightItem, "id" | "kind">) {
   if (item.kind === "reference") {
     selectedRefId.value = item.id;
     expandedIds.add(item.id);
-    scrollToRow(item.id);
+    void scrollToRow(item.id);
     return;
   }
 
@@ -216,22 +221,49 @@ function onViewerSelect(item: Pick<HighlightItem, "id" | "kind">) {
   if (!referenceId) return;
   selectedRefId.value = referenceId;
   expandedIds.add(referenceId);
-  scrollToRow(referenceId);
+  void scrollToRow(referenceId);
+}
+
+async function handleUpdateFinding(payload: {
+  referenceId: string;
+  status: ReviewableFindingStatus;
+  selectedCandidateId: string | null;
+  reason: string | null;
+}) {
+  const { [payload.referenceId]: _cleared, ...rest } = reviewErrors.value;
+  reviewErrors.value = rest;
+
+  try {
+    await reviewReference(payload.referenceId, {
+      status: payload.status,
+      selected_candidate_id: payload.selectedCandidateId,
+      reason: payload.reason,
+    });
+  } catch (caught) {
+    const message =
+      caught instanceof ApiError
+        ? caught.detailMessages
+        : caught instanceof Error
+          ? caught.message
+          : "Gagal memperbarui status referensi.";
+    reviewErrors.value = { ...reviewErrors.value, [payload.referenceId]: message };
+  }
 }
 
 /* ---------- Unduh laporan ---------- */
 
-const reportBusy = ref(false);
-const reportError = ref("");
+const reportBusy = shallowRef(false);
+const reportError = shallowRef("");
 
 async function downloadReport() {
   if (!props.id || reportBusy.value) return;
   reportBusy.value = true;
   reportError.value = "";
   try {
-    window.open(await reportUrl(props.id), "_blank");
-  } catch (e) {
-    reportError.value = e instanceof Error ? e.message : "Gagal menyiapkan laporan.";
+    const url = await reportUrl(props.id, { freshAfter: latestReviewedAt.value });
+    window.open(url, "_blank");
+  } catch (caught) {
+    reportError.value = caught instanceof Error ? caught.message : "Gagal menyiapkan laporan.";
   } finally {
     reportBusy.value = false;
   }
@@ -240,6 +272,7 @@ async function downloadReport() {
 /* ---------- Status pemuatan ---------- */
 
 const pdfSrc = computed(() => documentData.value?.file?.url ?? "");
+const isProcessing = computed(() => documentData.value?.status === "processing");
 const notCompleted = computed(
   () => documentData.value !== null && documentData.value.status !== "completed",
 );
@@ -267,9 +300,9 @@ onMounted(() => {
 </script>
 
 <template>
-  <div>
-    <div class="border-b" :style="{ borderColor: 'var(--border)', background: 'var(--card)' }">
-      <div class="max-w-7xl mx-auto px-6 py-4 flex flex-wrap items-center justify-between gap-4">
+  <div class="result-page flex-1 min-h-0 flex flex-col">
+    <div class="shrink-0 border-b" :style="{ borderColor: 'var(--border)', backgroundColor: 'var(--card)' }">
+      <div class="max-w-7xl mx-auto px-6 py-3.5 flex flex-wrap items-center justify-between gap-4">
         <div class="flex flex-wrap items-center gap-3">
           <button
             class="flex items-center gap-1 text-sm font-semibold"
@@ -281,11 +314,11 @@ onMounted(() => {
 
           <span
             class="flex items-center gap-2 text-sm font-bold px-3 py-1.5 rounded-full"
-            :style="{ background: 'var(--secondary)', color: 'var(--foreground)' }"
+            :style="{ backgroundColor: 'var(--secondary)', color: 'var(--foreground)' }"
           >
             <span
               class="w-5 h-5 rounded-full flex items-center justify-center text-xs font-extrabold"
-              :style="{ background: 'var(--foreground)', color: 'var(--card)' }"
+              :style="{ backgroundColor: 'var(--foreground)', color: 'var(--card)' }"
               >{{ counts.total }}</span
             >
             Total Referensi
@@ -295,14 +328,14 @@ onMounted(() => {
             v-for="stat in headerStats"
             :key="stat.key"
             class="flex items-center gap-2 text-sm font-bold px-3 py-1.5 rounded-full"
-            :style="{ background: statusMeta[stat.key].bg, color: statusMeta[stat.key].fg }"
+            :style="{ backgroundColor: STATUS_META[stat.key].bg, color: STATUS_META[stat.key].fg }"
           >
             <span
               class="w-5 h-5 rounded-full flex items-center justify-center text-xs font-extrabold"
-              :style="{ background: 'white' }"
+              :style="{ backgroundColor: 'white' }"
               >{{ stat.count }}</span
             >
-            {{ statusMeta[stat.key].label }}
+            {{ STATUS_META[stat.key].label }}
           </span>
         </div>
 
@@ -336,7 +369,7 @@ onMounted(() => {
 
           <button
             class="flex items-center gap-2 text-sm font-bold px-5 py-2.5 rounded-full text-white flex-shrink-0 disabled:opacity-60"
-            :style="{ background: 'var(--primary)' }"
+            :style="{ backgroundColor: 'var(--primary)' }"
             :disabled="reportBusy || notCompleted || !id"
             @click="downloadReport"
           >
@@ -351,35 +384,35 @@ onMounted(() => {
       </div>
     </div>
 
-    <div class="result-workspace">
-      <div v-if="error" class="max-w-7xl mx-auto px-6 pt-6">
+    <div class="result-workspace flex-1 min-h-0 flex flex-col">
+      <div v-if="error" class="shrink-0 w-full max-w-7xl mx-auto px-6 pt-4">
         <div
           class="flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-sm"
-          :style="{ background: statusMeta.halu.bg, color: statusMeta.halu.fg }"
+          :style="{ backgroundColor: STATUS_META.halu.bg, color: STATUS_META.halu.fg }"
         >
           <span>{{ errorMessage }}</span>
           <button class="font-bold underline" @click="load">Coba lagi</button>
         </div>
       </div>
 
-      <div v-else-if="notCompleted" class="max-w-7xl mx-auto px-6 pt-6">
+      <div v-else-if="notCompleted" class="shrink-0 w-full max-w-7xl mx-auto px-6 pt-4">
         <div
           class="flex flex-wrap items-center gap-3 rounded-xl px-4 py-3 text-sm"
-          :style="{ background: statusMeta.pending.bg, color: statusMeta.pending.fg }"
+          :style="{ backgroundColor: STATUS_META.pending.bg, color: STATUS_META.pending.fg }"
         >
           <span>Analisis dokumen ini belum selesai, jadi hasilnya belum lengkap.</span>
           <button class="font-bold underline" @click="goToProcessing">Lihat progres</button>
         </div>
       </div>
 
-      <div v-if="reportError" class="max-w-7xl mx-auto px-6 pt-4 text-sm" :style="{ color: statusMeta.halu.fg }">
+      <div v-if="reportError" class="shrink-0 w-full max-w-7xl mx-auto px-6 pt-3 text-sm" :style="{ color: STATUS_META.halu.fg }">
         {{ reportError }}
       </div>
 
-      <div class="result-layout max-w-7xl mx-auto px-6 py-8 grid grid-cols-1 lg:grid-cols-5 gap-8">
-        <section class="lg:col-span-3">
-          <div class="document-paper sticky top-4">
-            <div class="document-toolbar">
+      <div class="result-layout flex-1 min-h-0 w-full max-w-7xl mx-auto px-6 py-5 grid grid-cols-1 lg:grid-cols-5 gap-6">
+        <section class="lg:col-span-3 flex flex-col min-h-0">
+          <div class="document-paper flex-1 min-h-0 flex flex-col">
+            <div class="document-toolbar shrink-0">
               <div class="flex items-center gap-2 min-w-0">
                 <span class="document-file-icon">PDF</span>
                 <div class="min-w-0">
@@ -395,10 +428,10 @@ onMounted(() => {
               :src="pdfSrc"
               :highlights="highlights"
               :selected-id="selectedRefId"
-              class="rounded-none border-0 shadow-none"
+              class="flex-1 min-h-0 rounded-none border-0 shadow-none"
               @select="onViewerSelect"
             />
-            <div v-else class="document-viewer">
+            <div v-else class="document-viewer flex-1 min-h-0">
               <div class="document-viewer-empty">
                 <p class="font-bold">{{ loading ? "Memuat dokumen…" : "Pratinjau PDF belum tersedia" }}</p>
                 <p class="mt-1">File dokumen tidak dapat ditampilkan.</p>
@@ -408,20 +441,20 @@ onMounted(() => {
         </section>
 
         <div class="lg:col-span-2 reference-panel">
-          <div class="flex items-center justify-between mb-4">
+          <div class="shrink-0 flex items-center justify-between mb-3">
             <p class="text-xs font-bold tracking-widest" :style="{ color: 'var(--muted-foreground)' }">
               DAFTAR PUSTAKA
             </p>
             <p class="text-xs" :style="{ color: 'var(--muted-foreground)' }">{{ counts.total }} entri</p>
           </div>
 
-          <div class="inline-flex self-start p-1 rounded-full mb-4" :style="{ background: 'var(--secondary)' }">
+          <div class="shrink-0 inline-flex flex-wrap self-start p-1 rounded-full mb-3" :style="{ backgroundColor: 'var(--secondary)' }">
             <button
               v-for="filter in filters"
               :key="filter.key"
               class="text-xs font-bold px-3.5 py-1.5 rounded-full transition-colors"
               :style="{
-                background: activeFilter === filter.key ? 'var(--card)' : 'transparent',
+                backgroundColor: activeFilter === filter.key ? 'var(--card)' : 'transparent',
                 color: activeFilter === filter.key ? 'var(--foreground)' : 'var(--muted-foreground)',
                 boxShadow: activeFilter === filter.key ? '0 1px 2px rgba(15,22,41,0.08)' : 'none',
               }"
@@ -431,136 +464,21 @@ onMounted(() => {
             </button>
           </div>
 
-          <div class="reference-panel-list flex flex-col gap-3">
-            <div
+          <div ref="referenceListEl" class="reference-panel-list flex flex-col gap-3">
+            <ReferenceCard
               v-for="reference in filteredReferences"
               :key="reference.id"
-              :ref="(el) => (refItemEls[reference.id] = (el as any)?.$el ?? (el as any))"
-              class="rounded-xl border-l-4 border border-t border-r border-b overflow-hidden cursor-pointer"
-              :style="{
-                borderLeftColor: statusMeta[reference.bucket].fg,
-                borderTopColor: 'var(--border)',
-                borderRightColor: 'var(--border)',
-                borderBottomColor: 'var(--border)',
-                background: 'var(--card)',
-                outline: selectedRefId === reference.id ? `2px solid ${statusMeta[reference.bucket].fg}` : 'none',
-                outlineOffset: '1px',
-              }"
-              @click="selectReference(reference.id)"
-            >
-              <div class="p-4">
-                <div class="flex items-start justify-between gap-3">
-                  <div class="flex items-start gap-2.5 min-w-0">
-                    <span
-                      class="flex-shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-xs font-extrabold mt-0.5"
-                      :style="{ background: hexToRgba(statusMeta[reference.bucket].fg, 0.18), color: statusMeta[reference.bucket].fg }"
-                    >
-                      {{ reference.index }}
-                    </span>
-                    <p class="text-sm font-bold leading-snug" :style="{ color: 'var(--foreground)' }">
-                      {{ reference.title }}
-                    </p>
-                  </div>
-
-                  <span
-                    class="flex-shrink-0 text-[11px] font-bold px-2.5 py-1 rounded-full"
-                    :style="{ background: statusMeta[reference.bucket].bg, color: statusMeta[reference.bucket].fg }"
-                  >
-                    {{ statusMeta[reference.bucket].label }}
-                  </span>
-                </div>
-
-                <p v-if="reference.authors" class="text-xs mt-2 ml-8" :style="{ color: 'var(--muted-foreground)' }">
-                  {{ reference.authors }}
-                </p>
-                <p v-if="reference.year" class="text-xs ml-8" :style="{ color: 'var(--muted-foreground)' }">
-                  {{ reference.year }}
-                </p>
-                <a
-                  v-if="reference.doi"
-                  :href="`https://doi.org/${reference.doi}`"
-                  target="_blank"
-                  rel="noopener"
-                  class="text-xs mt-1 ml-8 inline-flex items-center gap-1 hover:underline"
-                  :style="{ color: 'var(--accent)' }"
-                  @click.stop
-                >
-                  ↗ {{ reference.doi }}
-                </a>
-                <span v-else class="block text-xs mt-1 ml-8" :style="{ color: 'var(--muted-foreground)' }">
-                  Tanpa DOI di daftar pustaka
-                </span>
-
-                <button
-                  class="w-full mt-3 flex items-center justify-between text-xs font-semibold px-3 py-2 rounded-lg"
-                  :style="{ background: 'var(--secondary)', color: 'var(--foreground)' }"
-                  @click.stop="toggleExpanded(reference.id)"
-                >
-                  <span class="flex items-center gap-1.5">ⓘ Lihat hasil validasi</span>
-                  <span :style="{ transform: expandedIds.has(reference.id) ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s' }">
-                    ⌄
-                  </span>
-                </button>
-
-                <div
-                  v-if="expandedIds.has(reference.id)"
-                  class="mt-2 text-xs rounded-lg px-3 py-2.5"
-                  :style="{ background: 'var(--muted)', color: 'var(--foreground)' }"
-                >
-                  <p class="font-semibold" :style="{ color: statusMeta[reference.bucket].fg }">
-                    {{ statusMeta[reference.bucket].label }} &middot; status backend: {{ reference.findingStatus }}
-                    <span v-if="reference.findingStatus !== 'pending'">
-                      &middot; keyakinan {{ Math.round(reference.confidence * 100) }}%
-                    </span>
-                    <span v-if="reference.isManual">&middot; ditinjau manual</span>
-                  </p>
-                  <p v-if="reference.reason" class="mt-1">{{ reference.reason }}</p>
-                  <p v-else class="mt-1">Belum ada alasan dari backend.</p>
-
-                  <div
-                    v-if="reference.candidate"
-                    class="mt-2 pt-2"
-                    :style="{ borderTop: '1px solid var(--border)' }"
-                  >
-                    <p class="font-semibold">
-                      Kandidat teratas &middot; {{ metadataSourceLabel(reference.candidate.source) }}
-                    </p>
-                    <p v-if="reference.candidate.title" class="mt-0.5">{{ reference.candidate.title }}</p>
-                    <p v-if="reference.candidate.authors" class="mt-0.5">{{ reference.candidate.authors }}</p>
-                    <p
-                      v-if="reference.candidate.publication_name || reference.candidate.publication_year"
-                      class="mt-0.5"
-                    >
-                      {{ reference.candidate.publication_name }}
-                      <span v-if="reference.candidate.publication_year">({{ reference.candidate.publication_year }})</span>
-                    </p>
-                    <a
-                      v-if="reference.candidate.doi"
-                      :href="`https://doi.org/${reference.candidate.doi}`"
-                      target="_blank"
-                      rel="noopener"
-                      class="mt-1 inline-flex items-center gap-1 hover:underline"
-                      :style="{ color: 'var(--accent)' }"
-                      @click.stop
-                    >
-                      ↗ {{ reference.candidate.doi }}
-                    </a>
-                    <p v-if="reference.candidate.match_reason" class="mt-1">
-                      {{ reference.candidate.match_reason }}
-                    </p>
-                  </div>
-
-                  <ul v-if="reference.citations.length" class="mt-2 flex flex-col gap-1">
-                    <li v-for="citation in reference.citations" :key="citation.id">
-                      &bull; {{ citation.citation_text }}
-                      <span :style="{ color: 'var(--muted-foreground)' }">
-                        ({{ citationStatusLabel[citation.status] ?? citation.status }})
-                      </span>
-                    </li>
-                  </ul>
-                </div>
-              </div>
-            </div>
+              :ref="(el) => setRowRef(reference.id, el)"
+              :reference="reference"
+              :selected="selectedRefId === reference.id"
+              :expanded="expandedIds.has(reference.id)"
+              :saving="updatingReferenceIds.has(reference.id)"
+              :disabled="isProcessing"
+              :review-error="reviewErrors[reference.id] ?? ''"
+              @select="selectReference"
+              @toggle-expand="toggleExpanded"
+              @update-finding="handleUpdateFinding"
+            />
 
             <p v-if="filteredReferences.length === 0" class="text-sm text-center py-8" :style="{ color: 'var(--muted-foreground)' }">
               Tidak ada referensi pada kategori ini.

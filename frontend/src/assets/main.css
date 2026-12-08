@@ -86,7 +86,7 @@ body,
 }
 
 html {
-  overflow-x: hidden; /* konten yang meluber tidak membuat seluruh halaman tergeser */
+  overflow-x: clip; /* konten yang meluber tidak membuat seluruh halaman tergeser */
 }
 
 body {
@@ -149,17 +149,46 @@ input[type="password"]::-ms-clear {
   box-shadow: 0 18px 45px rgba(31, 46, 70, 0.13), 0 2px 5px rgba(31, 46, 70, 0.08);
 }
 
-/* Tinggi area gulir PDF mengikuti viewport supaya kertas dokumen yang menempel
-   (sticky) tidak terpotong di layar pendek. Di layar tinggi nilainya tetap
-   560px seperti sebelumnya. */
+/* Tinggi area gulir PDF untuk tampilan standalone (mis. demo viewer).
+   Di dalam ResultView desktop, tingginya mengikuti ruang panel kiri penuh. */
 .pdf-viewer-scrollport {
-  height: clamp(360px, calc(100vh - 10rem), 560px);
+  height: clamp(360px, calc(100vh - 12rem), 760px);
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 @supports (height: 100dvh) {
   .pdf-viewer-scrollport {
-    height: clamp(360px, calc(100dvh - 10rem), 560px);
+    height: clamp(360px, calc(100dvh - 12rem), 760px);
   }
+}
+
+.pdf-viewer-scrollport,
+.reference-panel-list {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.35) transparent;
+}
+
+.pdf-viewer-scrollport:hover,
+.reference-panel-list:hover {
+  scrollbar-color: rgba(100, 116, 139, 0.55) transparent;
+}
+
+.pdf-viewer-scrollport::-webkit-scrollbar,
+.reference-panel-list::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.pdf-viewer-scrollport::-webkit-scrollbar-thumb,
+.reference-panel-list::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.3);
+  border-radius: 9999px;
+}
+
+.pdf-viewer-scrollport:hover::-webkit-scrollbar-thumb,
+.reference-panel-list:hover::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.55);
 }
 
 .document-toolbar {
@@ -373,7 +402,7 @@ input[type="password"]::-ms-clear {
   min-height: 0;
   overflow-y: auto;
   /* Ruang tipis agar outline kartu terpilih tidak terpotong tepi area gulir. */
-  padding: 2px 2px 6px;
+  padding: 2px 4px 8px 2px;
   overscroll-behavior: contain;
 }
 
@@ -383,9 +412,43 @@ input[type="password"]::-ms-clear {
   flex-shrink: 0;
 }
 
+/* Di desktop dengan tinggi layar memadai, kunci workspace ke tinggi viewport agar
+   panel PDF dan daftar pustaka menggulir penuh secara independen tanpa tabrakan
+   dengan scroll halaman luar. */
+@media (min-width: 1024px) and (min-height: 600px) {
+  .app-shell-locked {
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+  }
+
+  .result-workspace {
+    min-height: 0;
+  }
+
+  .result-workspace .pdf-viewer-scrollport,
+  .result-workspace .document-viewer,
+  .result-workspace .document-viewer-empty {
+    height: auto;
+    flex: 1 1 0%;
+    min-height: 0;
+  }
+
+  .reference-panel {
+    position: static;
+    height: 100%;
+    max-height: none;
+    min-height: 0;
+  }
+}
+
 @media (max-width: 1023px) {
   /* Satu kolom: biarkan halaman yang menggulir, jangan kunci tinggi panel
      dan jangan menempelkan dokumen setinggi ~600px di atas daftar pustaka. */
+  .pdf-viewer-scrollport {
+    height: clamp(360px, 65dvh, 560px);
+  }
+
   .reference-panel {
     position: static;
     display: block;
