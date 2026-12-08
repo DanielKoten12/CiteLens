@@ -256,6 +256,7 @@ receive `404 NOT_FOUND` (never `403`).
 | T-INF-08 | `POST /v1/extract` over the size cap | `413 PAYLOAD_TOO_LARGE` |
 | T-INF-09 | `POST /v1/extract` `.pdf` without `%PDF-` bytes or unusable TEI | `422 EXTRACTION_FAILED` |
 | T-INF-10 | Error envelope on framework/runtime errors | `404 NOT_FOUND`, `500 SERVER_ERROR`; no internals leaked |
+| T-INF-11 | Layout extraction on the Sinfor and JII regression PDFs | bibliography entries remain separate; missed parenthetical/narrative citations are recovered with precise locations; GROBID overlaps are merged |
 
 ### 5.11 Schema (`T-SCHEMA`)
 
