@@ -1,6 +1,4 @@
-# Dafpus Cek
-
-TODO: Update this README.md
+# CiteLens
 
 Academic-reference verification: upload a PDF and the system extracts its bibliography and in-text
 citations (GROBID), validates each reference against external metadata (Crossref first, with
@@ -8,7 +6,7 @@ Garuda/Semantic Scholar/OpenAlex fallbacks), ranks candidate matches,
 resolves citations to references and reports problems such as hallucinated DOIs, unverifiable
 references, missing DOIs and citation/reference mismatches.
 
-> UI branding: **CiteLens**. The proposal calls the product **Dafpus Cek**; the repository name is
+> UI branding: **CiteLens**. The proposal calls the product **Citelens**; the repository name is
 > **Dafpus Sitasi Halu** — all three refer to this project (`AGENTS.md` §1).
 
 ## Architecture
